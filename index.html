@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>원의 넓이 시각화 도구</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+        
+        body {
+            font-family: 'Pretendard', sans-serif;
+            background-color: #f8fafc;
+            overflow: hidden; /* 방해되는 스크롤 방지 */
+        }
+
+        /* 커스텀 슬라이더 스타일 */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+        }
+        input[type=range]:focus {
+            outline: none;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 8px;
+            cursor: pointer;
+            background: #e2e8f0;
+            border-radius: 4px;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            height: 20px;
+            width: 20px;
+            border-radius: 50%;
+            background: #3b82f6;
+            cursor: pointer;
+            -webkit-appearance: none;
+            margin-top: -6px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+            transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col items-center justify-between p-4">
+
+    <!-- 상단 헤더 -->
+    <header class="text-center mt-4">
+        <h1 class="text-3xl font-bold text-slate-800">원의 넓이 구하기</h1>
+        <p class="text-slate-500 mt-2">원을 잘게 잘라 이어 붙이면 어떤 모양이 될까요?</p>
+    </header>
+
+    <!-- 캔버스 영역 -->
+    <main class="flex-1 w-full max-w-5xl relative flex justify-center items-center my-4">
+        <canvas id="mathCanvas" class="w-full h-full rounded-2xl bg-white shadow-sm border border-slate-200"></canvas>
+        
+        <!-- 동적 수식 표시 영역 -->
+        <div class="absolute bottom-6 left-1/2 transform -translate-x-1/2 bg-white/90 backdrop-blur px-6 py-3 rounded-full shadow-md text-lg font-medium text-slate-700 transition-all duration-300" id="formulaBox">
+            원의 넓이 = <span class="text-blue-500">?</span>
+        </div>
+    </main>
+
+    <!-- 하단 컨트롤 패널 -->
+    <footer class="w-full max-w-4xl bg-white p-6 rounded-2xl shadow-lg border border-slate-200 flex flex-col md:flex-row gap-8 mb-4">
+        
+        <!-- 조각 개수 컨트롤 -->
+        <div class="flex-1">
+            <div class="flex justify-between items-center mb-2">
+                <label for="piecesSlider" class="font-semibold text-slate-700">조각 개수 나누기</label>
+                <span id="piecesValue" class="px-3 py-1 bg-slate-100 rounded-md text-slate-700 font-mono font-bold">8 조각</span>
+            </div>
+            <input type="range" id="piecesSlider" min="4" max="120" step="2" value="8">
+            <div class="flex justify-between text-xs text-slate-400 mt-1">
+                <span>적게 (4)</span>
+                <span>아주 잘게 (120)</span>
+            </div>
+        </div>
+
+        <!-- 변형 애니메이션 컨트롤 -->
+        <div class="flex-1">
+            <div class="flex justify-between items-center mb-2">
+                <label for="morphSlider" class="font-semibold text-slate-700">도형 변형하기</label>
+                <button id="playBtn" class="bg-blue-500 hover:bg-blue-600 text-white px-4 py-1 rounded-md text-sm font-medium transition-colors shadow-sm">
+                    자동 재생 ▶
+                </button>
+            </div>
+            <input type="range" id="morphSlider" min="0" max="100" step="0.1" value="0">
+            <div class="flex justify-between text-xs text-slate-400 mt-1">
+                <span>원 모양</span>
+                <span>직사각형 모양</span>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        const canvas = document.getElementById('mathCanvas');
+        const ctx = canvas.getContext('2d');
+        const piecesSlider = document.getElementById('piecesSlider');
+        const piecesValue = document.getElementById('piecesValue');
+        const morphSlider = document.getElementById('morphSlider');
+        const playBtn = document.getElementById('playBtn');
+        const formulaBox = document.getElementById('formulaBox');
+
+        // 상태 변수
+        let state = {
+            numPieces: parseInt(piecesSlider.value),
+            progress: parseFloat(morphSlider.value) / 100, // 0.0 ~ 1.0
+            isPlaying: false,
+            playDirection: 1 // 1: forward, -1: backward
+        };
+
+        // 파스텔 톤 색상
+        const COLOR_EVEN = '#FFF5BA'; // 파스텔 노랑
+        const COLOR_ODD = '#BAE1FF';  // 파스텔 하늘
+
+        // 캔버스 리사이즈 핸들러 (고해상도 디스플레이 지원)
+        function resize() {
+            const rect = canvas.parentElement.getBoundingClientRect();
+            canvas.width = rect.width * window.devicePixelRatio;
+            canvas.height = rect.height * window.devicePixelRatio;
+            ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+            canvas.style.width = `${rect.width}px`;
+            canvas.style.height = `${rect.height}px`;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // 부드러운 이징 함수 (Ease In Out Cubic)
+        function easeInOutCubic(x) {
+            return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+        }
+
+        // 애니메이션 루프
+        function animate() {
+            updateLogic();
+            drawScene();
+            updateUI();
+            requestAnimationFrame(animate);
+        }
+
+        function updateLogic() {
+            if (state.isPlaying) {
+                state.progress += 0.005 * state.playDirection;
+                if (state.progress >= 1) {
+                    state.progress = 1;
+                    state.isPlaying = false;
+                    state.playDirection = -1; // 다음에 재생할 땐 반대로
+                } else if (state.progress <= 0) {
+                    state.progress = 0;
+                    state.isPlaying = false;
+                    state.playDirection = 1;
+                }
+                morphSlider.value = state.progress * 100;
+            } else {
+                // 사용자가 슬라이더를 조작할 때 상태 업데이트
+                state.progress = parseFloat(morphSlider.value) / 100;
+                if (state.progress === 1) state.playDirection = -1;
+                else if (state.progress === 0) state.playDirection = 1;
+            }
+        }
+
+        function updateUI() {
+            // 재생 버튼 텍스트 업데이트
+            playBtn.innerHTML = state.isPlaying ? '일시정지 ❚❚' : (state.playDirection === 1 ? '자동 재생 ▶' : '되돌리기 ◀');
+            playBtn.className = `px-4 py-1 rounded-md text-sm font-medium transition-colors shadow-sm ${state.isPlaying ? 'bg-amber-500 hover:bg-amber-600 text-white' : 'bg-blue-500 hover:bg-blue-600 text-white'}`;
+
+            // 수식 박스 텍스트 업데이트 로직
+            if (state.progress < 0.3) {
+                formulaBox.innerHTML = `원의 넓이 = <span class="text-blue-500">?</span>`;
+            } else if (state.progress < 0.7) {
+                formulaBox.innerHTML = `직사각형의 넓이 = <span class="text-slate-800">가로</span> × <span class="text-slate-800">세로</span>`;
+            } else {
+                formulaBox.innerHTML = `원의 넓이 = <span class="text-blue-500 font-bold">(원주의 ½)</span> × <span class="text-amber-500 font-bold">반지름</span> = <span class="font-bold text-slate-800">πr²</span>`;
+            }
+        }
+
+        function drawScene() {
+            const width = canvas.width / window.devicePixelRatio;
+            const height = canvas.height / window.devicePixelRatio;
+            
+            ctx.clearRect(0, 0, width, height);
+
+            const R = Math.min(width, height) * 0.35; // 원의 반지름
+            const Cx = width / 2;
+            const Cy = height / 2;
+
+            const N = state.numPieces;
+            const t = state.progress;
+            const easeT = easeInOutCubic(t);
+
+            const theta = 2 * Math.PI / N;
+            
+            // 직사각형 모드일 때의 치수 계산
+            const rectWidth = Math.PI * R; // 원주의 절반
+            const rectLeft = Cx - rectWidth / 2;
+            const rectBottom = Cy + R / 2;
+            const rectTop = Cy - R / 2;
+            const stepX = rectWidth / (N / 2);
+
+            // 텍스트 정보 표시용 투명도 계산
+            const circleOpacity = 1 - easeT;
+            const rectOpacity = easeT;
+
+            // 각 조각 그리기
+            for (let i = 0; i < N; i++) {
+                // 1. 원 상태 (t=0)의 위치와 각도
+                const phi0 = i * theta + theta / 2; // 부채꼴이 바라보는 방향 (중앙선)
+                const tipX0 = Cx;
+                const tipY0 = Cy;
+
+                // 2. 직사각형 상태 (t=1)의 위치와 각도
+                let tipX1, tipY1, phi1;
+                
+                if (i % 2 === 0) {
+                    // 짝수 인덱스: 아랫줄, 위를 향함
+                    const evenIndex = i / 2;
+                    tipX1 = rectLeft + evenIndex * stepX + stepX / 2;
+                    tipY1 = rectBottom;
+                    phi1 = -Math.PI / 2; // 위를 향하는 각도 (-90도)
+                } else {
+                    // 홀수 인덱스: 윗줄, 아래를 향함
+                    const oddIndex = (i - 1) / 2;
+                    tipX1 = rectLeft + oddIndex * stepX + stepX;
+                    tipY1 = rectTop;
+                    phi1 = Math.PI / 2; // 아래를 향하는 각도 (90도)
+                }
+
+                // 회전 보간을 위해 각도 차이 정규화 (-π ~ π 사이)
+                let diff = phi1 - phi0;
+                diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+
+                // 3. 현재 진행률(t)에 따른 보간된 위치 및 각도
+                const tipX = tipX0 + (tipX1 - tipX0) * easeT;
+                const tipY = tipY0 + (tipY1 - tipY0) * easeT;
+                const phi = phi0 + diff * easeT;
+
+                const color = (i % 2 === 0) ? COLOR_EVEN : COLOR_ODD;
+
+                // 부채꼴 경로 생성
+                ctx.beginPath();
+                ctx.moveTo(tipX, tipY);
+                ctx.arc(tipX, tipY, R, phi - theta / 2, phi + theta / 2);
+                ctx.closePath();
+
+                // 채우기
+                ctx.fillStyle = color;
+                ctx.fill();
+
+                // 윤곽선 (조각이 너무 많아지면 연하게 처리하여 지저분함 방지)
+                if (N <= 40) {
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+                } else {
+                    ctx.lineWidth = 0.5;
+                    ctx.strokeStyle = 'rgba(0,0,0,0.05)';
+                }
+                ctx.stroke();
+            }
+
+            // 부가 설명 텍스트/가이드라인 그리기
+            drawAnnotations(ctx, Cx, Cy, R, rectLeft, rectTop, rectBottom, rectWidth, circleOpacity, rectOpacity);
+        }
+
+        function drawAnnotations(ctx, Cx, Cy, R, rectLeft, rectTop, rectBottom, rectWidth, circleOpacity, rectOpacity) {
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.font = "bold 16px 'Pretendard', sans-serif";
+
+            // 1. 원형 상태일 때의 설명 (투명도 circleOpacity 적용)
+            if (circleOpacity > 0.01) {
+                ctx.save();
+                ctx.globalAlpha = circleOpacity;
+                
+                // 반지름 선
+                ctx.beginPath();
+                ctx.moveTo(Cx, Cy);
+                ctx.lineTo(Cx + R, Cy);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = "#f59e0b"; // 앰버
+                ctx.stroke();
+                
+                // 반지름 텍스트
+                ctx.fillStyle = "#d97706";
+                ctx.fillText("반지름 (r)", Cx + R/2, Cy - 12);
+
+                // 원주 지시선 텍스트
+                ctx.fillStyle = "#3b82f6";
+                ctx.fillText("원주 (2πr)", Cx, Cy + R + 25);
+                
+                ctx.restore();
+            }
+
+            // 2. 직사각형 상태일 때의 설명 (투명도 rectOpacity 적용)
+            if (rectOpacity > 0.01) {
+                ctx.save();
+                ctx.globalAlpha = rectOpacity;
+
+                // 세로(높이) 선 = 반지름
+                ctx.beginPath();
+                ctx.moveTo(rectLeft - 15, rectTop);
+                ctx.lineTo(rectLeft - 15, rectBottom);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = "#f59e0b";
+                ctx.stroke();
+
+                // 세로선 양끝 화살표 모양 캡
+                ctx.beginPath(); ctx.moveTo(rectLeft-20, rectTop); ctx.lineTo(rectLeft-10, rectTop); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(rectLeft-20, rectBottom); ctx.lineTo(rectLeft-10, rectBottom); ctx.stroke();
+
+                // 세로 텍스트
+                ctx.save();
+                ctx.translate(rectLeft - 25, Cy);
+                ctx.rotate(-Math.PI / 2);
+                ctx.fillStyle = "#d97706";
+                ctx.fillText("반지름 (r)", 0, 0);
+                ctx.restore();
+
+                // 가로(너비) 선 = 원주의 절반
+                ctx.beginPath();
+                ctx.moveTo(rectLeft, rectBottom + 20);
+                ctx.lineTo(rectLeft + rectWidth, rectBottom + 20);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = "#3b82f6";
+                ctx.stroke();
+
+                // 가로선 양끝 캡
+                ctx.beginPath(); ctx.moveTo(rectLeft, rectBottom+15); ctx.lineTo(rectLeft, rectBottom+25); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(rectLeft+rectWidth, rectBottom+15); ctx.lineTo(rectLeft+rectWidth, rectBottom+25); ctx.stroke();
+
+                // 가로 텍스트
+                ctx.fillStyle = "#2563eb";
+                ctx.fillText("원주의 ½ (πr)", Cx, rectBottom + 35);
+
+                ctx.restore();
+            }
+        }
+
+        // 이벤트 리스너 등록
+        piecesSlider.addEventListener('input', (e) => {
+            state.numPieces = parseInt(e.target.value);
+            piecesValue.textContent = `${state.numPieces} 조각`;
+            if (!state.isPlaying) drawScene(); // 정지 상태일 때 즉시 다시 그리기
+        });
+
+        morphSlider.addEventListener('input', (e) => {
+            state.progress = parseFloat(e.target.value) / 100;
+            state.isPlaying = false; // 수동 조작 시 자동 재생 정지
+            if (!state.isPlaying) {
+                updateUI();
+                drawScene();
+            }
+        });
+
+        playBtn.addEventListener('click', () => {
+            state.isPlaying = !state.isPlaying;
+        });
+
+        // 초기 시작
+        requestAnimationFrame(animate);
+
+    </script>
+</body>
+</html>
